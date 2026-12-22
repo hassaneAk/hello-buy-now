@@ -1,60 +1,72 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Index from "@/pages/Index";
 
 const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ toast }));
 
+const HIDDEN_FORM = 'form[action="https://formsubmit.co/livraisonfacilefr@gmail.com"]';
+
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
-function submit() {
+function spySubmit() {
+  return vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+}
+
+function fillAndSubmit() {
+  const submitSpy = spySubmit();
   render(<Index />);
   fireEvent.change(screen.getByLabelText("Nom complet"), { target: { value: "Client Test" } });
   fireEvent.change(screen.getByLabelText("Adresse email"), { target: { value: "client@example.com" } });
   fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Je suis intéressé." } });
   fireEvent.click(screen.getByRole("button", { name: /^Envoyer$/ }));
+  return submitSpy;
+}
+
+function hiddenInput(form: HTMLFormElement, name: string) {
+  return (form.elements.namedItem(name) as HTMLInputElement).value;
 }
 
 describe("Formulaire de contact", () => {
-  it("libère le bouton après 15 secondes sans réponse et conserve les informations", async () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("fetch", vi.fn((_url, options) => new Promise((_resolve, reject) => {
-      options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
-    })));
-    submit();
-    expect(screen.getByRole("button", { name: "Envoi en cours…" })).toBeDisabled();
-    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
-    expect(screen.getByRole("button", { name: /^Envoyer$/ })).toBeEnabled();
-    expect(screen.getByRole("alert")).toHaveTextContent("après 15 secondes");
-    expect(screen.getByLabelText("Message")).toHaveValue("Je suis intéressé.");
+  it("n'envoie rien et avertit quand un champ manque", () => {
+    const submitSpy = spySubmit();
+    render(<Index />);
+    fireEvent.click(screen.getByRole("button", { name: /^Envoyer$/ }));
+
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ variant: "destructive" }));
+    expect(screen.queryByText("Message envoyé")).toBeNull();
   });
 
-  it.each([true, "true"])("efface les champs uniquement après une confirmation %s", async (success) => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ success }) });
-    vi.stubGlobal("fetch", fetchMock);
-    submit();
-    await waitFor(() => expect(screen.getByLabelText("Message")).toHaveValue(""));
+  it("envoie le message à l'adresse du site sans attendre de réponse", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const submitSpy = fillAndSubmit();
+
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+
+    const form = document.querySelector<HTMLFormElement>(HIDDEN_FORM);
+    expect(form).not.toBeNull();
+    expect(form!.method.toLowerCase()).toBe("post");
+    expect(form!.target).toBe("formsubmit-target");
+    expect(hiddenInput(form!, "name")).toBe("Client Test");
+    expect(hiddenInput(form!, "email")).toBe("client@example.com");
+    expect(hiddenInput(form!, "message")).toBe("Je suis intéressé.");
+    expect(hiddenInput(form!, "_subject")).toBe("Intérêt pour l'achat du site — de Client Test");
+  });
+
+  it("confirme l'envoi et propose un nouvel envoi", () => {
+    fillAndSubmit();
+
+    expect(screen.getByText("Message envoyé")).toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Envoyé !" }));
-    expect(fetchMock.mock.calls[0][0]).toBe("https://formsubmit.co/ajax/livraisonfacilefr@gmail.com");
-  });
 
-  it.each([
-    [{ ok: true, status: 200, json: async () => ({ success: "false", message: "This form needs Activation" }) }, "doit être activée"],
-    [{ ok: true, status: 200, json: async () => ({ success: "false" }) }, "n’a pas confirmé"],
-    [{ ok: false, status: 429 }, "limite temporairement"],
-    [{ ok: false, status: 500 }, "indisponible"],
-    [{ ok: true, status: 200, json: async () => { throw new SyntaxError("Invalid JSON"); } }, "Impossible de confirmer"],
-  ])("ne prétend pas envoyer en cas d’erreur (%s)", async (response, expected) => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
-    submit();
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(expected));
-    expect(screen.getByRole("button", { name: /^Envoyer$/ })).toBeEnabled();
-    expect(screen.getByLabelText("Message")).toHaveValue("Je suis intéressé.");
-    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Envoyé !" }));
+    fireEvent.click(screen.getByRole("button", { name: "Envoyer un autre message" }));
+    expect(screen.getByLabelText("Message")).toHaveValue("");
+    expect(screen.getByRole("button", { name: /^Envoyer$/ })).toBeInTheDocument();
   });
 });
