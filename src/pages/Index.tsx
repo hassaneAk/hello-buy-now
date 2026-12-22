@@ -11,18 +11,28 @@ const Index = () => {
   const [message, setMessage] = useState("");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!name.trim() || !email.trim() || !message.trim()) {
       toast({ title: "Erreur", description: "Veuillez remplir tous les champs.", variant: "destructive" });
       return;
     }
 
     setIsSubmitting(true);
+    setSubmissionError("");
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const showError = (description: string) => {
+      setSubmissionError(description);
+      toast({ title: "Envoi non confirmé", description, variant: "destructive" });
+    };
     try {
       const response = await fetch("https://formsubmit.co/ajax/livraisonfacilefr@gmail.com", {
         method: "POST",
+        signal: controller.signal,
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           name,
@@ -32,19 +42,31 @@ const Index = () => {
         }),
       });
 
-      if (response.ok) {
-        toast({ title: "Envoyé !", description: "Votre message a bien été envoyé." });
+      if (response.status === 429) {
+        showError("FormSubmit limite temporairement les envois. Veuillez patienter quelques minutes avant de réessayer.");
+        return;
+      }
+      if (!response.ok) {
+        showError("Le service d’envoi est indisponible. Veuillez réessayer plus tard ou nous écrire directement.");
+        return;
+      }
+      const result = await response.json();
+      if (result?.success === true || result?.success === "true") {
+        toast({ title: "Envoyé !", description: "FormSubmit a confirmé la prise en charge de votre message." });
         setName("");
         setEmail("");
         setMessage("");
-      } else if (response.status === 429) {
-        toast({ title: "Trop de requêtes", description: "Veuillez patienter quelques minutes avant de réessayer.", variant: "destructive" });
+      } else if (typeof result?.message === "string" && /activat/i.test(result.message)) {
+        showError("L’adresse de réception doit être activée sur FormSubmit par le propriétaire du site. En attendant, vous pouvez nous écrire directement.");
       } else {
-        toast({ title: "Erreur", description: "L'envoi a échoué, réessayez.", variant: "destructive" });
+        showError("FormSubmit n’a pas confirmé l’envoi. Veuillez réessayer plus tard ou nous écrire directement.");
       }
     } catch {
-      toast({ title: "Erreur", description: "L'envoi a échoué, réessayez.", variant: "destructive" });
+      showError(controller.signal.aborted
+        ? "Le service d’envoi n’a pas répondu après 15 secondes. L’envoi n’est pas confirmé. Vos informations sont conservées."
+        : "Impossible de confirmer l’envoi. Vérifiez votre connexion ou écrivez-nous directement.");
     } finally {
+      window.clearTimeout(timeout);
       setIsSubmitting(false);
     }
   };
@@ -81,6 +103,17 @@ const Index = () => {
             <Button type="submit" className="w-full" size="lg" disabled={isSubmitting}>
               {isSubmitting ? "Envoi en cours…" : "Envoyer"}
             </Button>
+            {submissionError && (
+              <div role="alert" className="space-y-2 text-sm text-destructive">
+                <p>{submissionError}</p>
+                <a
+                  className="underline"
+                  href={`mailto:livraisonfacilefr@gmail.com?subject=${encodeURIComponent("Intérêt pour l’achat du site")}&body=${encodeURIComponent(`Nom : ${name}\nEmail : ${email}\n\n${message}`)}`}
+                >
+                  Ouvrir votre messagerie (puis cliquer sur Envoyer)
+                </a>
+              </div>
+            )}
           </form>
         </section>
 
